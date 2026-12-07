@@ -3,7 +3,6 @@
 var program = require("commander");
 var path = require("path");
 var fs = require("fs");
-var request = require("request");
 var packager = require("./Packager.js");
 var Table = require("easy-table");
 
@@ -59,6 +58,24 @@ function getToken(){
 	
 	return program.token || process.env["M28N_ACCOUNT_TOKEN"];
 }
+
+// Calls the API with the account token, then cb(err, res, body) with the body as text.
+// A non-empty string body is sent as JSON; a FormData body is sent as multipart.
+function api(method, urlPath, body, cb){
+	var headers = { 'Authorization': 'AccountToken ' + getToken() };
+	if(typeof body == 'string'){
+		if(body.length > 0) headers['Content-Type'] = 'application/json';
+		// As a Buffer, so fetch doesn't add a text/plain Content-Type
+		body = Buffer.from(body);
+	}
+
+	fetch(getAPIBaseURL() + urlPath, { method: method, headers: headers, body: body })
+		.then(function(res){
+			return res.text().then(function(text){ return [res, text]; });
+		})
+		.then(function(r){ cb(null, r[0], r[1]); }, function(err){ cb(err); });
+}
+
 function accept(str){
 	if(program.args[cmdi] == str){
 		++cmdi;
@@ -188,14 +205,9 @@ function renderTables(err, res, body){
 
 function withCurrentVersion(fn){
 	console.log("Fetching current version...");
-	request.get({
-		url: getAPIBaseURL() + "/project/" + projectIdentifier() + "/version",
-		headers: {
-			'Authorization': 'AccountToken ' + getToken(),
-		}
-	}, function(err, res, body){
+	api("GET", "/project/" + projectIdentifier() + "/version", undefined, function(err, res, body){
 		if(err) fatal(err);
-		
+
 		var obj = grabObject(body);
 		if(!obj.version) fatal("Couldn't identify current version in API reply: " + body);
 		
@@ -210,14 +222,8 @@ if(accept("deploy")){
 		var updateManifest = function(version){
 			console.log("Updating manifest...");
 			
-			request.put({
-				url: getAPIBaseURL() + "/project/" + projectIdentifier() + "/manifest",
-				body: JSON.stringify({ version: version, manifest: manifest() }),
-				headers: {
-					'Authorization': 'AccountToken ' + getToken(),
-					'Content-Type': 'application/json',
-				}
-			}, defaultAPICallback);
+			api("PUT", "/project/" + projectIdentifier() + "/manifest",
+				JSON.stringify({ version: version, manifest: manifest() }), defaultAPICallback);
 		}
 		
 		if(hasMoreArgs()){
@@ -255,19 +261,12 @@ if(accept("deploy")){
 			
 			console.log("Package created at " + res.filename);
 				
-			var form = {
-				package: fs.createReadStream(res.filename),
-				manifest: JSON.stringify(manifestObj),
-			};
-			
+			var form = new FormData();
+			form.append("package", new Blob([fs.readFileSync(res.filename)]), path.basename(res.filename));
+			form.append("manifest", JSON.stringify(manifestObj));
+
 			console.log("Sending request to API...");
-			request.post({
-				url: getAPIBaseURL() + "/project/",
-				formData: form,
-				headers: {
-					'Authorization': 'AccountToken ' + getToken(),
-				}
-			}, defaultAPICallback);
+			api("POST", "/project/", form, defaultAPICallback);
 		});
 	}
 	
@@ -275,30 +274,15 @@ if(accept("deploy")){
 }else if(accept("status")){
 	eoa();
 	
-	request.get({
-		url: getAPIBaseURL() + "/project/" + projectIdentifier() + "/status/",
-		headers: {
-			'Authorization': 'AccountToken ' + getToken(),
-		}
-	}, renderTables);
+	api("GET", "/project/" + projectIdentifier() + "/status/", undefined, renderTables);
 }else if(accept("servers")){
 	eoa();
 	
-	request.get({
-		url: getAPIBaseURL() + "/project/" + projectIdentifier() + "/servers/",
-		headers: {
-			'Authorization': 'AccountToken ' + getToken(),
-		}
-	}, renderTables);
+	api("GET", "/project/" + projectIdentifier() + "/servers/", undefined, renderTables);
 }else if(accept("logs")){
 	eoa();
 	
-	request.get({
-		url: getAPIBaseURL() + "/project/" + projectIdentifier() + "/logs",
-		headers: {
-			'Authorization': 'AccountToken ' + getToken(),
-		}
-	}, function(err, res, body){
+	api("GET", "/project/" + projectIdentifier() + "/logs", undefined, function(err, res, body){
 		if(err) return fatal(err);
 		
 		var obj = grabObject(body);
@@ -313,78 +297,33 @@ if(accept("deploy")){
 }else if(accept("linode")){
 	eoa();
 	question("Linode API key: ", function(key){
-		request.put({
-			url: getAPIBaseURL() + "/account/linodeKey",
-			body: JSON.stringify({ key: key }),
-			headers: {
-				'Authorization': 'AccountToken ' + getToken(),
-				'Content-Type': 'application/json',
-			}
-		}, defaultAPICallback);
+		api("PUT", "/account/linodeKey", JSON.stringify({ key: key }), defaultAPICallback);
 	});
 }else if(accept("vultr")){
 	eoa();
 	question("Vultr API key: ", function(key){
-		request.put({
-			url: getAPIBaseURL() + "/account/vultrKey",
-			body: JSON.stringify({ key: key }),
-			headers: {
-				'Authorization': 'AccountToken ' + getToken(),
-				'Content-Type': 'application/json',
-			}
-		}, defaultAPICallback);
+		api("PUT", "/account/vultrKey", JSON.stringify({ key: key }), defaultAPICallback);
 	});
 }else if(accept("digitalocean")){
 	eoa();
 	question("Digital Ocean API key: ", function(key){
-		request.put({
-			url: getAPIBaseURL() + "/account/digitaloceanKey",
-			body: JSON.stringify({ key: key }),
-			headers: {
-				'Authorization': 'AccountToken ' + getToken(),
-				'Content-Type': 'application/json',
-			}
-		}, defaultAPICallback);
+		api("PUT", "/account/digitaloceanKey", JSON.stringify({ key: key }), defaultAPICallback);
 	});
 } else if(accept("create")){
 	var identifier = demand("You must provide an identifier");
 	eoa();
-	request.put({
-		url: getAPIBaseURL() + "/project/" + identifier,
-		body: "",
-		headers: {
-			'Authorization': 'AccountToken ' + getToken(),
-		},
-	}, defaultAPICallback);
+	api("PUT", "/project/" + identifier, "", defaultAPICallback);
 }else if(accept("env")){
 	var env = demand("You must provide an environment");
 	eoa();
-	request.put({
-		url: getAPIBaseURL() + "/project/" + projectIdentifier() + "/env",
-		body: env,
-		headers: {
-			'Authorization': 'AccountToken ' + getToken(),
-			'Content-Type': 'application/json',
-		}
-	}, defaultAPICallback);
+	api("PUT", "/project/" + projectIdentifier() + "/env", env, defaultAPICallback);
 }else if(accept("version")){
 	eoa();
-	request.get({
-		url: getAPIBaseURL() + "/project/" + projectIdentifier() + "/version",
-		headers: {
-			'Authorization': 'AccountToken ' + getToken(),
-		}
-	}, defaultAPICallback);
+	api("GET", "/project/" + projectIdentifier() + "/version", undefined, defaultAPICallback);
 }else if(accept("rollback")){
 	var rollbackTo = function(version){
-		request.put({
-			url: getAPIBaseURL() + "/project/" + projectIdentifier() + "/version",
-			body: JSON.stringify({ version: version|0 }),
-			headers: {
-				'Authorization': 'AccountToken ' + getToken(),
-				'Content-Type': 'application/json',
-			}
-		}, defaultAPICallback);
+		api("PUT", "/project/" + projectIdentifier() + "/version",
+			JSON.stringify({ version: version|0 }), defaultAPICallback);
 	}
 	
 	if(hasMoreArgs()){
@@ -403,20 +342,9 @@ if(accept("deploy")){
 	if(accept("create")){
 		eoa();
 		
-		request.post({
-			url: getAPIBaseURL() + "/account/",
-			body: "",
-			headers: {
-				'Authorization': 'AccountToken ' + getToken(),
-			},
-		}, defaultAPICallback);
+		api("POST", "/account/", "", defaultAPICallback);
 	}else if(accept("projects")){
-		request.get({
-			url: getAPIBaseURL() + "/account/projects",
-			headers: {
-				'Authorization': 'AccountToken ' + getToken(),
-			},
-		}, function(err, res, body){
+		api("GET", "/account/projects", undefined, function(err, res, body){
 			if(err) return fatal(err);
 			
 			var obj = grabObject(body);
