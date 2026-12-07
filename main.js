@@ -60,7 +60,7 @@ function getToken(){
 }
 
 // Calls the API with the account token, then cb(err, res, body) with the body as text.
-// A non-empty string body is sent as JSON; a FormData body is sent as multipart.
+// A non-empty string body is sent as JSON.
 function api(method, urlPath, body, cb){
 	var headers = { 'Authorization': 'AccountToken ' + getToken() };
 	if(typeof body == 'string'){
@@ -74,6 +74,56 @@ function api(method, urlPath, body, cb){
 			return res.text().then(function(text){ return [res, text]; });
 		})
 		.then(function(r){ cb(null, r[0], r[1]); }, function(err){ cb(err); });
+}
+
+// POSTs the package file and manifest as multipart/form-data, streaming the file from disk,
+// then cb(err, res, body) like api(). This uses http(s) directly because fetch holds a whole
+// FormData body in memory, which is too much for large packages.
+function uploadPackage(urlPath, filename, manifestJSON, cb){
+	var done = false;
+	function finish(err, res, body){
+		if(done) return;
+		done = true;
+		cb(err, res, body);
+	}
+
+	var boundary = "----m28n" + require("crypto").randomBytes(12).toString("hex");
+	var head = Buffer.from(
+		"--" + boundary + "\r\n" +
+		'Content-Disposition: form-data; name="package"; filename="' + path.basename(filename) + '"\r\n' +
+		"Content-Type: application/octet-stream\r\n" +
+		"\r\n"
+	);
+	var tail = Buffer.from(
+		"\r\n" +
+		"--" + boundary + "\r\n" +
+		'Content-Disposition: form-data; name="manifest"\r\n' +
+		"\r\n" +
+		manifestJSON + "\r\n" +
+		"--" + boundary + "--\r\n"
+	);
+
+	var url = new URL(getAPIBaseURL() + urlPath);
+	var req = require(url.protocol == "https:" ? "https" : "http").request(url, {
+		method: "POST",
+		headers: {
+			'Authorization': 'AccountToken ' + getToken(),
+			'Content-Type': 'multipart/form-data; boundary=' + boundary,
+			'Content-Length': head.length + fs.statSync(filename).size + tail.length,
+		},
+	}, function(res){
+		var chunks = [];
+		res.on("data", function(c){ chunks.push(c); });
+		res.on("end", function(){ finish(null, res, Buffer.concat(chunks).toString()); });
+		res.on("error", finish);
+	});
+	req.on("error", finish);
+
+	req.write(head);
+	var file = fs.createReadStream(filename);
+	file.on("error", function(err){ req.destroy(); finish(err); });
+	file.on("end", function(){ req.end(tail); });
+	file.pipe(req, { end: false });
 }
 
 function accept(str){
@@ -261,12 +311,8 @@ if(accept("deploy")){
 			
 			console.log("Package created at " + res.filename);
 				
-			var form = new FormData();
-			form.append("package", new Blob([fs.readFileSync(res.filename)]), path.basename(res.filename));
-			form.append("manifest", JSON.stringify(manifestObj));
-
 			console.log("Sending request to API...");
-			api("POST", "/project/", form, defaultAPICallback);
+			uploadPackage("/project/", res.filename, JSON.stringify(manifestObj), defaultAPICallback);
 		});
 	}
 	
