@@ -23,6 +23,10 @@ var cmdi = 0;
 function defaultAPICallback(err, httpResponse, body){
 	if(err) fatal(err);
 	console.log("API replied with:", body);
+	
+	// api() passes a fetch Response, uploadPackage() an http.IncomingMessage
+	var status = httpResponse.status || httpResponse.statusCode;
+	if(status < 200 || status > 299) process.exit(1);
 }
 
 function fatal(err){
